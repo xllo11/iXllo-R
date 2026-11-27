@@ -24,7 +24,7 @@ jobs:
           cat > control <<'EOF'
           Package: com.example.brokenline
           Name: BrokenLine
-          Version: 1.1
+          Version: 1.4
           Architecture: iphoneos-arm64
           Description: Fake broken screen line with settings
           Maintainer: xllo11
@@ -144,6 +144,8 @@ jobs:
           static UIView *lineView;
           static NSTimer *colorTimer;
           static NSInteger cycleIdx = 0;
+          static UIView *lockLine;
+          static NSTimer *lockTimer;
 
           static NSArray *Colors(void) {
               return @[UIColor.greenColor, UIColor.magentaColor, UIColor.blueColor,
@@ -205,26 +207,114 @@ jobs:
               dispatch_async(dispatch_get_main_queue(), ^{ ApplyPrefs(); });
           }
 
+          static void EnsureWindow(void) {
+              if (lineWindow) { lineWindow.hidden = !PrefBool(@"enabled", YES); return; }
+
+              UIWindowScene *scene = nil;
+              for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+                  if ([s isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)s; break; }
+              }
+              if (!scene) return;
+
+              CGRect b = UIScreen.mainScreen.bounds;
+              lineWindow = [[UIWindow alloc] initWithWindowScene:scene];
+              lineWindow.frame = b;
+              lineWindow.windowLevel = UIWindowLevelAlert + 1000;
+              lineWindow.userInteractionEnabled = NO;
+              lineWindow.backgroundColor = UIColor.clearColor;
+              lineWindow.rootViewController = [UIViewController new];
+              lineWindow.rootViewController.view.backgroundColor = UIColor.clearColor;
+              lineWindow.rootViewController.view.userInteractionEnabled = NO;
+              lineView = [[UIView alloc] initWithFrame:CGRectZero];
+              [lineWindow.rootViewController.view addSubview:lineView];
+              lineWindow.hidden = NO;
+
+              CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                  NULL, PrefsChanged, CFSTR("com.example.brokenline/prefs"), NULL,
+                  CFNotificationSuspensionBehaviorCoalesce);
+              ApplyPrefs();
+          }
+
+          static void TryCreate(int attempt) {
+              EnsureWindow();
+              if (!lineWindow && attempt < 15) {
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                                 dispatch_get_main_queue(), ^{ TryCreate(attempt + 1); });
+              }
+          }
+
+          static void StyleLock(void) {
+              if (!lockLine) return;
+              CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+              BOOL enabled  = PrefBool(@"enabled", YES);
+              BOOL vertical = PrefBool(@"vertical", YES);
+              CGFloat pos   = PrefFloat(@"position", 65) / 100.0;
+              CGFloat w     = PrefFloat(@"width", 6);
+              NSInteger mode = (NSInteger)PrefFloat(@"colorMode", 0);
+              CGRect b = lockLine.superview.bounds;
+
+              lockLine.hidden = !enabled;
+              if (vertical) {
+                  lockLine.frame = CGRectMake((b.size.width - w) * pos, 0, w, b.size.height);
+              } else {
+                  lockLine.frame = CGRectMake(0, (b.size.height - w) * pos, b.size.width, w);
+              }
+              NSArray *colors = Colors();
+              if (mode <= 0 || mode > (NSInteger)colors.count) {
+                  NSInteger i = ((NSInteger)([NSDate date].timeIntervalSince1970 / 1.5)) % 5;
+                  lockLine.backgroundColor = colors[i];
+              } else {
+                  lockLine.backgroundColor = colors[mode - 1];
+              }
+          }
+
           %hook SpringBoard
           - (void)applicationDidFinishLaunching:(id)app {
               %orig;
-              dispatch_async(dispatch_get_main_queue(), ^{
-                  CGRect b = UIScreen.mainScreen.bounds;
-                  lineWindow = [[UIWindow alloc] initWithFrame:b];
-                  lineWindow.windowLevel = UIWindowLevelAlert + 1000;
-                  lineWindow.userInteractionEnabled = NO;
-                  lineWindow.backgroundColor = UIColor.clearColor;
-                  lineWindow.rootViewController = [UIViewController new];
-                  lineWindow.rootViewController.view.backgroundColor = UIColor.clearColor;
-                  lineView = [[UIView alloc] initWithFrame:CGRectZero];
-                  [lineWindow.rootViewController.view addSubview:lineView];
-                  lineWindow.hidden = NO;
+              dispatch_async(dispatch_get_main_queue(), ^{ TryCreate(0); });
+          }
+          %end
 
-                  CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                      NULL, PrefsChanged, CFSTR("com.example.brokenline/prefs"), NULL,
-                      CFNotificationSuspensionBehaviorCoalesce);
-                  ApplyPrefs();
-              });
+          %hook SBHomeScreenViewController
+          - (void)viewDidAppear:(BOOL)animated {
+              %orig;
+              EnsureWindow();
+              if (lineWindow) lineWindow.hidden = !PrefBool(@"enabled", YES);
+          }
+          %end
+
+          %hook CSCoverSheetViewController
+          - (void)viewDidAppear:(BOOL)animated {
+              %orig;
+              if (!lockLine) {
+                  lockLine = [[UIView alloc] initWithFrame:CGRectZero];
+                  lockLine.userInteractionEnabled = NO;
+              }
+              [self.view addSubview:lockLine];
+              [self.view bringSubviewToFront:lockLine];
+              StyleLock();
+              [lockTimer invalidate];
+              lockTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+                  if (lockLine.superview) {
+                      [lockLine.superview bringSubviewToFront:lockLine];
+                      StyleLock();
+                  }
+              }];
+          }
+          %end
+
+          %hook CSCoverSheetView
+          - (void)layoutSubviews {
+              %orig;
+              if (!lockLine) {
+                  lockLine = [[UIView alloc] initWithFrame:CGRectZero];
+                  lockLine.userInteractionEnabled = NO;
+              }
+              if (lockLine.superview != (UIView *)self) {
+                  [(UIView *)self addSubview:lockLine];
+              }
+              [(UIView *)self bringSubviewToFront:lockLine];
+              StyleLock();
           }
           %end
           EOF
