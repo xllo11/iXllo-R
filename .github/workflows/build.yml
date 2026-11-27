@@ -1,3 +1,271 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Randomblock1/theos-action@v1
+      - name: Create project
+        run: |
+          mkdir -p layout/Library/PreferenceLoader/Preferences
+          cat > Makefile <<'EOF'
+          TARGET := iphone:clang:latest:15.0
+          ARCHS = arm64 arm64e
+          THEOS_PACKAGE_SCHEME = rootless
+          INSTALL_TARGET_PROCESSES = SpringBoard
+          include $(THEOS)/makefiles/common.mk
+          TWEAK_NAME = BrokenLine
+          BrokenLine_FILES = Tweak.x
+          BrokenLine_CFLAGS = -fobjc-arc
+          include $(THEOS_MAKE_PATH)/tweak.mk
+          EOF
+          cat > control <<'EOF'
+          Package: com.example.brokenline
+          Name: BrokenLine
+          Version: 1.1
+          Architecture: iphoneos-arm64
+          Description: Fake broken screen line with settings
+          Maintainer: xllo11
+          Author: xllo11
+          Section: Tweaks
+          Depends: mobilesubstrate
+          EOF
+          cat > BrokenLine.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array><string>com.apple.springboard</string></array></dict></dict></plist>
+          EOF
+          cat > layout/Library/PreferenceLoader/Preferences/BrokenLine.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>entry</key>
+            <dict>
+              <key>cell</key><string>PSLinkCell</string>
+              <key>label</key><string>BrokenLine</string>
+            </dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>BrokenLine</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSwitchCell</string>
+                <key>label</key><string>Включить</string>
+                <key>key</key><string>enabled</string>
+                <key>default</key><true/>
+                <key>defaults</key><string>com.example.brokenline</string>
+                <key>PostNotification</key><string>com.example.brokenline/prefs</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSwitchCell</string>
+                <key>label</key><string>Вертикальная линия</string>
+                <key>key</key><string>vertical</string>
+                <key>default</key><true/>
+                <key>defaults</key><string>com.example.brokenline</string>
+                <key>PostNotification</key><string>com.example.brokenline/prefs</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>Положение (0-100%)</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSliderCell</string>
+                <key>key</key><string>position</string>
+                <key>default</key><real>65</real>
+                <key>min</key><real>0</real>
+                <key>max</key><real>100</real>
+                <key>showValue</key><true/>
+                <key>defaults</key><string>com.example.brokenline</string>
+                <key>PostNotification</key><string>com.example.brokenline/prefs</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>Толщина</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSliderCell</string>
+                <key>key</key><string>width</string>
+                <key>default</key><real>6</real>
+                <key>min</key><real>1</real>
+                <key>max</key><real>40</real>
+                <key>showValue</key><true/>
+                <key>defaults</key><string>com.example.brokenline</string>
+                <key>PostNotification</key><string>com.example.brokenline/prefs</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>Цвет</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSLinkListCell</string>
+                <key>label</key><string>Цвет линии</string>
+                <key>key</key><string>colorMode</string>
+                <key>default</key><integer>0</integer>
+                <key>detail</key><string>PSListItemsController</string>
+                <key>validTitles</key>
+                <array>
+                  <string>Радуга (меняется сам)</string>
+                  <string>Зелёный</string>
+                  <string>Пурпурный</string>
+                  <string>Синий</string>
+                  <string>Красный</string>
+                  <string>Жёлтый</string>
+                  <string>Белый</string>
+                  <string>Голубой</string>
+                </array>
+                <key>validValues</key>
+                <array>
+                  <integer>0</integer>
+                  <integer>1</integer>
+                  <integer>2</integer>
+                  <integer>3</integer>
+                  <integer>4</integer>
+                  <integer>5</integer>
+                  <integer>6</integer>
+                  <integer>7</integer>
+                </array>
+                <key>defaults</key><string>com.example.brokenline</string>
+                <key>PostNotification</key><string>com.example.brokenline/prefs</string>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          cat > Tweak.x <<'EOF'
+          #import <UIKit/UIKit.h>
+
+          static NSString *const kDomain = @"com.example.brokenline";
+          static UIWindow *lineWindow;
+          static UIView *lineView;
+          static NSTimer *colorTimer;
+          static NSInteger cycleIdx = 0;
+
+          static NSArray *Colors(void) {
+              return @[UIColor.greenColor, UIColor.magentaColor, UIColor.blueColor,
+                       UIColor.redColor, UIColor.yellowColor, UIColor.whiteColor,
+                       UIColor.cyanColor];
+          }
+
+          static id PrefValue(NSString *key) {
+              CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                              (__bridge CFStringRef)kDomain);
+              return CFBridgingRelease(v);
+          }
+
+          static BOOL PrefBool(NSString *key, BOOL def) {
+              id v = PrefValue(key);
+              return v ? [v boolValue] : def;
+          }
+
+          static CGFloat PrefFloat(NSString *key, CGFloat def) {
+              id v = PrefValue(key);
+              return v ? [v doubleValue] : def;
+          }
+
+          static void ApplyPrefs(void) {
+              if (!lineWindow || !lineView) return;
+              CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+
+              BOOL enabled  = PrefBool(@"enabled", YES);
+              BOOL vertical = PrefBool(@"vertical", YES);
+              CGFloat pos   = PrefFloat(@"position", 65) / 100.0;
+              CGFloat w     = PrefFloat(@"width", 6);
+              NSInteger mode = (NSInteger)PrefFloat(@"colorMode", 0);
+
+              CGRect b = UIScreen.mainScreen.bounds;
+              if (vertical) {
+                  lineView.frame = CGRectMake((b.size.width - w) * pos, 0, w, b.size.height);
+              } else {
+                  lineView.frame = CGRectMake(0, (b.size.height - w) * pos, b.size.width, w);
+              }
+              lineWindow.hidden = !enabled;
+
+              [colorTimer invalidate];
+              colorTimer = nil;
+              NSArray *colors = Colors();
+              if (mode <= 0 || mode > (NSInteger)colors.count) {
+                  cycleIdx = 0;
+                  lineView.backgroundColor = colors[0];
+                  colorTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *t) {
+                      cycleIdx = (cycleIdx + 1) % 5;
+                      lineView.backgroundColor = Colors()[cycleIdx];
+                  }];
+              } else {
+                  lineView.backgroundColor = colors[mode - 1];
+              }
+          }
+
+          static void PrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
+                                   const void *obj, CFDictionaryRef u) {
+              dispatch_async(dispatch_get_main_queue(), ^{ ApplyPrefs(); });
+          }
+
+          %hook SpringBoard
+          - (void)applicationDidFinishLaunching:(id)app {
+              %orig;
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  CGRect b = UIScreen.mainScreen.bounds;
+                  lineWindow = [[UIWindow alloc] initWithFrame:b];
+                  lineWindow.windowLevel = UIWindowLevelAlert + 1000;
+                  lineWindow.userInteractionEnabled = NO;
+                  lineWindow.backgroundColor = UIColor.clearColor;
+                  lineWindow.rootViewController = [UIViewController new];
+                  lineWindow.rootViewController.view.backgroundColor = UIColor.clearColor;
+                  lineView = [[UIView alloc] initWithFrame:CGRectZero];
+                  [lineWindow.rootViewController.view addSubview:lineView];
+                  lineWindow.hidden = NO;
+
+                  CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                      NULL, PrefsChanged, CFSTR("com.example.brokenline/prefs"), NULL,
+                      CFNotificationSuspensionBehaviorCoalesce);
+                  ApplyPrefs();
+              });
+          }
+          %end
+          EOF
+      - run: make package THEOS_PACKAGE_SCHEME=rootless
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: packages/*.deb
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.dep.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: repo/debs
+      - name: Make repo
+        run: |
+          sudo apt-get install -y dpkg-dev
+          cd repo
+          dpkg-scanpackages -m debs /dev/null > Packages
+          bzip2 -k Packages
+          gzip -k Packages
+          cat > Release <<'EOF'
+          Origin: iXllo Repo
+          Label: iXllo Repo
+          Suite: stable
+          Version: 1.0
+          Codename: ios
+          Architectures: iphoneos-arm64
+          Components: main
+          Description: My tweaks
+          EOF
       - name: Make site page
         run: |
           cd repo
@@ -20,3 +288,8 @@
           <p>Адрес репозитория для ручного добавления:<br><code>https://xllo11.github.io/iXllo-R/</code></p>
           </body></html>
           EOF
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: repo
+      - id: dep
+        uses: actions/deploy-pages@v4
