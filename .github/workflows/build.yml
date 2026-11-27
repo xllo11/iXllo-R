@@ -1,0 +1,110 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Randomblock1/theos-action@v1
+      - name: Create project
+        run: |
+          cat > Makefile <<'EOF'
+          TARGET := iphone:clang:latest:15.0
+          ARCHS = arm64 arm64e
+          THEOS_PACKAGE_SCHEME = rootless
+          INSTALL_TARGET_PROCESSES = SpringBoard
+          include $(THEOS)/makefiles/common.mk
+          TWEAK_NAME = BrokenLine
+          BrokenLine_FILES = Tweak.x
+          BrokenLine_CFLAGS = -fobjc-arc
+          include $(THEOS_MAKE_PATH)/tweak.mk
+          EOF
+          cat > control <<'EOF'
+          Package: com.example.brokenline
+          Name: BrokenLine
+          Version: 1.0
+          Architecture: iphoneos-arm64
+          Description: Fake broken screen line
+          Maintainer: you
+          Author: you
+          Section: Tweaks
+          Depends: mobilesubstrate
+          EOF
+          cat > BrokenLine.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array><string>com.apple.springboard</string></array></dict></dict></plist>
+          EOF
+          cat > Tweak.x <<'EOF'
+          #import <UIKit/UIKit.h>
+          static UIWindow *lineWindow;
+          static UIView *lineView;
+          static NSInteger idx = 0;
+          %hook SpringBoard
+          - (void)applicationDidFinishLaunching:(id)app {
+              %orig;
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  CGRect b = UIScreen.mainScreen.bounds;
+                  lineWindow = [[UIWindow alloc] initWithFrame:b];
+                  lineWindow.windowLevel = UIWindowLevelAlert + 1000;
+                  lineWindow.userInteractionEnabled = NO;
+                  lineWindow.backgroundColor = UIColor.clearColor;
+                  lineWindow.rootViewController = [UIViewController new];
+                  lineWindow.rootViewController.view.backgroundColor = UIColor.clearColor;
+                  lineView = [[UIView alloc] initWithFrame:CGRectMake(b.size.width * 0.65, 0, 6, b.size.height)];
+                  [lineWindow.rootViewController.view addSubview:lineView];
+                  lineWindow.hidden = NO;
+                  NSArray *colors = @[UIColor.greenColor, UIColor.magentaColor, UIColor.blueColor, UIColor.redColor, UIColor.yellowColor];
+                  lineView.backgroundColor = colors[0];
+                  [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *t) {
+                      idx = (idx + 1) % colors.count;
+                      lineView.backgroundColor = colors[idx];
+                  }];
+              });
+          }
+          %end
+          EOF
+      - run: make package THEOS_PACKAGE_SCHEME=rootless
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: packages/*.deb
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.dep.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: repo/debs
+      - name: Make repo
+        run: |
+          sudo apt-get install -y dpkg-dev
+          cd repo
+          dpkg-scanpackages -m debs /dev/null > Packages
+          bzip2 -k Packages
+          gzip -k Packages
+          cat > Release <<'EOF'
+          Origin: iXllo Repo
+          Label: iXllo Repo
+          Suite: stable
+          Version: 1.0
+          Codename: ios
+          Architectures: iphoneos-arm64
+          Components: main
+          Description: My tweaks
+          EOF
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: repo
+      - id: dep
+        uses: actions/deploy-pages@v4
