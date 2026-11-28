@@ -1,0 +1,211 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Randomblock1/theos-action@v1
+      - name: Create project
+        run: |
+          mkdir -p layout/Library/PreferenceLoader/Preferences
+          cat > Makefile <<'EOF'
+          TARGET := iphone:clang:latest:15.0
+          ARCHS = arm64 arm64e
+          THEOS_PACKAGE_SCHEME = rootless
+          INSTALL_TARGET_PROCESSES = Camera
+          include $(THEOS)/makefiles/common.mk
+          TWEAK_NAME = Zoom100
+          Zoom100_FILES = Tweak.x
+          Zoom100_CFLAGS = -fobjc-arc -Wno-error
+          Zoom100_FRAMEWORKS = AVFoundation
+          include $(THEOS_MAKE_PATH)/tweak.mk
+          EOF
+          cat > control <<'EOF'
+          Package: com.example.zoom100
+          Name: Zoom100
+          Version: 0.2.0
+          Architecture: iphoneos-arm64
+          Description: Digital zoom up to 100x in Camera
+          Maintainer: xllo11
+          Author: xllo11
+          Section: Tweaks
+          Depends: mobilesubstrate, preferenceloader
+          EOF
+          cat > Zoom100.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array><string>com.apple.camera</string></array></dict></dict></plist>
+          EOF
+          cat > layout/Library/PreferenceLoader/Preferences/Zoom100.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>entry</key>
+            <dict>
+              <key>cell</key><string>PSLinkCell</string>
+              <key>label</key><string>Zoom100</string>
+            </dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>После изменений перезапустите Камеру</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSwitchCell</string>
+                <key>label</key><string>Включить</string>
+                <key>key</key><string>enabled</string>
+                <key>default</key><true/>
+                <key>defaults</key><string>com.example.zoom100</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>Максимальный зум (10-100)</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSliderCell</string>
+                <key>key</key><string>maxZoom</string>
+                <key>default</key><real>100</real>
+                <key>min</key><real>10</real>
+                <key>max</key><real>100</real>
+                <key>showValue</key><true/>
+                <key>defaults</key><string>com.example.zoom100</string>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          cat > Tweak.x <<'EOF'
+          #import <AVFoundation/AVFoundation.h>
+          #import <objc/runtime.h>
+
+          static CFStringRef const kDomain = CFSTR("com.example.zoom100");
+          static CGFloat gMax = 100.0;
+
+          static id PrefValue(NSString *key) {
+              id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, kDomain));
+              if (v) return v;
+              // Камера в песочнице, поэтому пробуем прочитать файл напрямую
+              NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
+                  @"/var/mobile/Library/Preferences/com.example.zoom100.plist"];
+              return d[key];
+          }
+
+          %hook AVCaptureDeviceFormat
+          - (CGFloat)videoMaxZoomFactor { return MAX(%orig, gMax); }
+          %end
+
+          %hook AVCaptureDevice
+          - (CGFloat)maxAvailableVideoZoomFactor { return MAX(%orig, gMax); }
+
+          // Если железо не принимает значение, не даём камере упасть
+          - (void)setVideoZoomFactor:(CGFloat)factor {
+              @try { %orig; }
+              @catch (NSException *e) { NSLog(@"[Zoom100] %.1fx отклонён: %@", factor, e.reason); }
+          }
+          - (void)rampToVideoZoomFactor:(CGFloat)factor withRate:(float)rate {
+              @try { %orig; }
+              @catch (NSException *e) { NSLog(@"[Zoom100] %.1fx отклонён: %@", factor, e.reason); }
+          }
+          %end
+
+          // Лимиты интерфейса Камеры: имена методов зависят от версии iOS,
+          // поэтому ищем их во время запуска
+          static void patchLimits(const char *className) {
+              Class cls = objc_getClass(className);
+              if (!cls) return;
+              unsigned int count = 0;
+              Method *methods = class_copyMethodList(cls, &count);
+              for (unsigned int i = 0; i < count; i++) {
+                  NSString *name = NSStringFromSelector(method_getName(methods[i]));
+                  char ret[8] = {0};
+                  method_getReturnType(methods[i], ret, sizeof(ret));
+                  if (ret[0] != 'd') continue;
+                  if (![name.lowercaseString containsString:@"max"] || ![name containsString:@"ZoomFactor"]) continue;
+                  method_setImplementation(methods[i], imp_implementationWithBlock(^double(id self) {
+                      return (double)gMax;
+                  }));
+                  NSLog(@"[Zoom100] patched %s %@", className, name);
+              }
+              free(methods);
+          }
+
+          %ctor {
+              id enabled = PrefValue(@"enabled");
+              if (enabled && ![enabled boolValue]) return;
+              id zoom = PrefValue(@"maxZoom");
+              if (zoom) gMax = MIN(MAX([zoom doubleValue], 10.0), 100.0);
+              %init;
+              patchLimits("CAMCaptureCapabilities");
+              patchLimits("CAMViewfinderViewController");
+          }
+          EOF
+      - run: make package THEOS_PACKAGE_SCHEME=rootless
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: packages/*.deb
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.dep.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: repo/debs
+      - name: Make repo
+        run: |
+          sudo apt-get install -y dpkg-dev
+          cd repo
+          dpkg-scanpackages -m debs /dev/null > Packages
+          bzip2 -k Packages
+          gzip -k Packages
+          cat > Release <<'EOF'
+          Origin: iXllo Repo
+          Label: iXllo Repo
+          Suite: stable
+          Version: 1.0
+          Codename: ios
+          Architectures: iphoneos-arm64
+          Components: main
+          Description: My tweaks
+          EOF
+      - name: Make site page
+        run: |
+          cd repo
+          DEB=$(ls debs/*.deb | head -n 1)
+          URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          cat > index.html <<EOF
+          <!doctype html>
+          <html lang="ru"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>Zoom100</title>
+          <style>
+          body{font-family:-apple-system,sans-serif;max-width:560px;margin:40px auto;padding:0 16px;background:#111;color:#eee}
+          a.b{display:block;padding:14px;margin:12px 0;background:#2a7;color:#fff;text-align:center;border-radius:10px;text-decoration:none;font-weight:600}
+          code{background:#222;padding:2px 6px;border-radius:4px;word-break:break-all}
+          </style></head><body>
+          <h1>Zoom100</h1>
+          <p>Цифровой зум в Камере до 100x (в пределах возможностей матрицы). Для iOS 15, только rootless-джейлбрейк.</p>
+          <a class="b" href="sileo://source/$URL">Добавить в Sileo</a>
+          <a class="b" href="zbra://sources/add/$URL">Добавить в Zebra</a>
+          <a class="b" href="$DEB">Скачать .deb</a>
+          <p>Адрес репозитория для ручного добавления:<br><code>$URL</code></p>
+          </body></html>
+          EOF
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: repo
+      - id: dep
+        uses: actions/deploy-pages@v4
