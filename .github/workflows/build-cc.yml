@@ -1,0 +1,120 @@
+name: build-cc
+on: [workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Randomblock1/theos-action@v1
+      - name: Create project
+        run: |
+          mkdir -p layout/Library/PreferenceLoader/Preferences
+          cat > Makefile <<'EOF'
+          TARGET := iphone:clang:latest:15.0
+          ARCHS = arm64 arm64e
+          THEOS_PACKAGE_SCHEME = rootless
+          INSTALL_TARGET_PROCESSES = SpringBoard
+          include $(THEOS)/makefiles/common.mk
+          TWEAK_NAME = CCStyle
+          CCStyle_FILES = Tweak.x
+          CCStyle_CFLAGS = -fobjc-arc -Wno-error
+          include $(THEOS_MAKE_PATH)/tweak.mk
+          EOF
+          cat > control <<'EOF'
+          Package: com.example.ccstyle
+          Name: CCStyle
+          Version: 1.0
+          Architecture: iphoneos-arm64
+          Description: iOS 18 style Control Center
+          Maintainer: xllo11
+          Author: xllo11
+          Section: Tweaks
+          Depends: mobilesubstrate
+          EOF
+          cat > CCStyle.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array><string>com.apple.springboard</string></array></dict></dict></plist>
+          EOF
+          cat > layout/Library/PreferenceLoader/Preferences/CCStyle.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>entry</key>
+            <dict>
+              <key>cell</key><string>PSLinkCell</string>
+              <key>label</key><string>CCStyle</string>
+            </dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>Пункт управления в стиле iOS 18</string>
+                <key>footerText</key><string>После изменения закрой и открой пункт управления. Если не помогло, сделай респринг.</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSwitchCell</string>
+                <key>label</key><string>Включить</string>
+                <key>key</key><string>enabled</string>
+                <key>default</key><true/>
+                <key>defaults</key><string>com.example.ccstyle</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSGroupCell</string>
+                <key>label</key><string>Скругление плиток</string>
+              </dict>
+              <dict>
+                <key>cell</key><string>PSSliderCell</string>
+                <key>key</key><string>radius</string>
+                <key>default</key><real>32</real>
+                <key>min</key><real>0</real>
+                <key>max</key><real>60</real>
+                <key>showValue</key><true/>
+                <key>defaults</key><string>com.example.ccstyle</string>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          cat > Tweak.x <<'EOF'
+          #import <UIKit/UIKit.h>
+
+          @interface CCUIContentModuleContentContainerView : UIView
+          @end
+
+          static NSString *const kDomain = @"com.example.ccstyle";
+
+          static id PrefValue(NSString *key) {
+              CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+              CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                              (__bridge CFStringRef)kDomain);
+              return CFBridgingRelease(v);
+          }
+
+          static BOOL PrefBool(NSString *key, BOOL def) {
+              id v = PrefValue(key);
+              return v ? [v boolValue] : def;
+          }
+
+          static CGFloat PrefFloat(NSString *key, CGFloat def) {
+              id v = PrefValue(key);
+              return v ? [v doubleValue] : def;
+          }
+
+          %hook CCUIContentModuleContentContainerView
+          - (void)_setContinuousCornerRadius:(CGFloat)radius {
+              if (PrefBool(@"enabled", YES)) {
+                  %orig(PrefFloat(@"radius", 32));
+              } else {
+                  %orig(radius);
+              }
+          }
+          %end
+          EOF
+      - run: make package THEOS_PACKAGE_SCHEME=rootless
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-cc
+          path: packages/*.deb
