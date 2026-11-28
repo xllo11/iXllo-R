@@ -24,7 +24,7 @@ jobs:
           cat > control <<'EOF'
           Package: com.example.brokenline
           Name: BrokenLine
-          Version: 1.4
+          Version: 1.5
           Architecture: iphoneos-arm64
           Description: Fake broken screen line with settings
           Maintainer: xllo11
@@ -179,12 +179,12 @@ jobs:
               CGFloat w     = PrefFloat(@"width", 6);
               NSInteger mode = (NSInteger)PrefFloat(@"colorMode", 0);
 
-              CGRect b = UIScreen.mainScreen.bounds;
-              if (vertical) {
-                  lineView.frame = CGRectMake((b.size.width - w) * pos, 0, w, b.size.height);
-              } else {
-                  lineView.frame = CGRectMake(0, (b.size.height - w) * pos, b.size.width, w);
-              }
+              id<UICoordinateSpace> fixedSpace = UIScreen.mainScreen.fixedCoordinateSpace;
+              CGRect fb = fixedSpace.bounds;
+              CGRect r = vertical
+                  ? CGRectMake((fb.size.width - w) * pos, 0, w, fb.size.height)
+                  : CGRectMake(0, (fb.size.height - w) * pos, fb.size.width, w);
+              lineView.frame = [lineWindow.rootViewController.view convertRect:r fromCoordinateSpace:fixedSpace];
               lineWindow.hidden = !enabled;
 
               [colorTimer invalidate];
@@ -232,6 +232,13 @@ jobs:
               CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                   NULL, PrefsChanged, CFSTR("com.example.brokenline/prefs"), NULL,
                   CFNotificationSuspensionBehaviorCoalesce);
+
+              [UIDevice.currentDevice beginGeneratingDeviceOrientationNotifications];
+              [NSNotificationCenter.defaultCenter addObserverForName:UIDeviceOrientationDidChangeNotification
+                  object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                                 dispatch_get_main_queue(), ^{ ApplyPrefs(); });
+              }];
               ApplyPrefs();
           }
 
