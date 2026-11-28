@@ -18,13 +18,13 @@ jobs:
           include $(THEOS)/makefiles/common.mk
           TWEAK_NAME = BrokenLine
           BrokenLine_FILES = Tweak.x
-          BrokenLine_CFLAGS = -fobjc-arc
+          BrokenLine_CFLAGS = -fobjc-arc -Wno-error
           include $(THEOS_MAKE_PATH)/tweak.mk
           EOF
           cat > control <<'EOF'
           Package: com.example.brokenline
           Name: BrokenLine
-          Version: 1.5
+          Version: 1.6
           Architecture: iphoneos-arm64
           Description: Fake broken screen line with settings
           Maintainer: xllo11
@@ -139,6 +139,15 @@ jobs:
           cat > Tweak.x <<'EOF'
           #import <UIKit/UIKit.h>
 
+          @interface SpringBoard : UIApplication
+          @end
+          @interface SBHomeScreenViewController : UIViewController
+          @end
+          @interface CSCoverSheetViewController : UIViewController
+          @end
+          @interface CSCoverSheetView : UIView
+          @end
+
           static NSString *const kDomain = @"com.example.brokenline";
           static UIWindow *lineWindow;
           static UIView *lineView;
@@ -184,7 +193,8 @@ jobs:
               CGRect r = vertical
                   ? CGRectMake((fb.size.width - w) * pos, 0, w, fb.size.height)
                   : CGRectMake(0, (fb.size.height - w) * pos, fb.size.width, w);
-              lineView.frame = [lineWindow.rootViewController.view convertRect:r fromCoordinateSpace:fixedSpace];
+              UIView *root = lineWindow.rootViewController.view;
+              lineView.frame = [root convertRect:r fromCoordinateSpace:fixedSpace];
               lineWindow.hidden = !enabled;
 
               [colorTimer invalidate];
@@ -216,9 +226,8 @@ jobs:
               }
               if (!scene) return;
 
-              CGRect b = UIScreen.mainScreen.bounds;
               lineWindow = [[UIWindow alloc] initWithWindowScene:scene];
-              lineWindow.frame = b;
+              lineWindow.frame = UIScreen.mainScreen.bounds;
               lineWindow.windowLevel = UIWindowLevelAlert + 1000;
               lineWindow.userInteractionEnabled = NO;
               lineWindow.backgroundColor = UIColor.clearColor;
@@ -251,7 +260,7 @@ jobs:
           }
 
           static void StyleLock(void) {
-              if (!lockLine) return;
+              if (!lockLine || !lockLine.superview) return;
               CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
               BOOL enabled  = PrefBool(@"enabled", YES);
               BOOL vertical = PrefBool(@"vertical", YES);
@@ -276,7 +285,7 @@ jobs:
           }
 
           %hook SpringBoard
-          - (void)applicationDidFinishLaunching:(id)app {
+          - (void)applicationDidFinishLaunching:(UIApplication *)application {
               %orig;
               dispatch_async(dispatch_get_main_queue(), ^{ TryCreate(0); });
           }
@@ -297,8 +306,9 @@ jobs:
                   lockLine = [[UIView alloc] initWithFrame:CGRectZero];
                   lockLine.userInteractionEnabled = NO;
               }
-              [self.view addSubview:lockLine];
-              [self.view bringSubviewToFront:lockLine];
+              UIView *host = self.view;
+              [host addSubview:lockLine];
+              [host bringSubviewToFront:lockLine];
               StyleLock();
               [lockTimer invalidate];
               lockTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
@@ -317,10 +327,10 @@ jobs:
                   lockLine = [[UIView alloc] initWithFrame:CGRectZero];
                   lockLine.userInteractionEnabled = NO;
               }
-              if (lockLine.superview != (UIView *)self) {
-                  [(UIView *)self addSubview:lockLine];
+              if (lockLine.superview != self) {
+                  [self addSubview:lockLine];
               }
-              [(UIView *)self bringSubviewToFront:lockLine];
+              [self bringSubviewToFront:lockLine];
               StyleLock();
           }
           %end
